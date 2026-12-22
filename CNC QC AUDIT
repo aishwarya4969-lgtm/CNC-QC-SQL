@@ -1,0 +1,82 @@
+
+UK Mechanical & CNC Machining Quality Control (QC) Audit
+Dataset: UCI AI4I 2020 Predictive Maintenance / Milling Dataset (10,000 rows) 
+
+ 1. First Pass Yield (FPY) & Scrap Rate by Product Grade (ISO 9001 KPI)
+SELECT 
+    type AS quality_grade,
+    COUNT(*) AS total_parts_inspected,
+    SUM(machine_failure) AS failed_parts,
+    COUNT(*) - SUM(machine_failure) AS passed_parts,
+    ROUND(100.0 * (COUNT(*) - SUM(machine_failure)) / COUNT(*), 2) AS first_pass_yield_pct
+FROM ai4i2020
+GROUP BY type
+ORDER BY first_pass_yield_pct ASC;
+
+ 2. Automated QC Disposition & Non-Conformance (NCR) Root Cause Tagging
+SELECT 
+    CASE 
+        WHEN machine_failure = 0 THEN 'RELEASE: Meets Spec'
+        WHEN osf = 1 OR hdf = 1 THEN 'QUARANTINE: Overstrain / Heat Damage'
+        WHEN twf = 1 THEN 'HOLD FOR REWORK: Tool Wear Drift'
+        ELSE 'HOLD FOR NCR: Power / Random Fault'
+    END AS qc_disposition,
+    COUNT(*) AS part_count,
+    ROUND(100.0 * COUNT(*) / (SELECT COUNT(*) FROM ai4i2020), 2) AS pct_of_total
+FROM ai4i2020
+GROUP BY qc_disposition
+ORDER BY part_count DESC;
+
+
+ 3. Preventive Maintenance & Tool-Life Threshold Audit (CTE)
+WITH Wear_Brackets AS (
+    SELECT 
+        CASE 
+            WHEN tool_wear_min < 50 THEN '1. 000-049 min (New)'
+            WHEN tool_wear_min < 100 THEN '2. 050-099 min (Run-In)'
+            WHEN tool_wear_min < 150 THEN '3. 100-149 min (Mid-Life)'
+            WHEN tool_wear_min < 200 THEN '4. 150-199 min (High Wear)'
+            ELSE '5. 200+ min (Critical)'
+        END AS wear_stage,
+        machine_failure,
+        twf
+    FROM ai4i2020
+)
+SELECT 
+    wear_stage,
+    COUNT(*) AS total_cycles,
+    SUM(machine_failure) AS total_failures,
+    SUM(twf) AS tool_failures,
+    ROUND(100.0 * SUM(machine_failure) / COUNT(*), 2) AS fail_rate_pct
+FROM Wear_Brackets
+GROUP BY wear_stage
+ORDER BY wear_stage ASC;
+
+
+ 4. Statistical Process Control (SPC) Torque Spike Detection (Window Function)
+WITH Torque_SPC AS (
+    SELECT 
+        udi,
+        product_id,
+        type AS grade,
+        torque_nm,
+        ROUND(AVG(torque_nm) OVER (
+            PARTITION BY type 
+            ORDER BY udi 
+            ROWS BETWEEN 4 PRECEDING AND CURRENT ROW
+        ), 2) AS rolling_5_avg,
+        machine_failure
+    FROM ai4i2020
+)
+SELECT 
+    udi,
+    product_id,
+    grade,
+    torque_nm,
+    rolling_5_avg,
+    ROUND(torque_nm - rolling_5_avg, 2) AS spike_nm,
+    machine_failure
+FROM Torque_SPC
+WHERE (torque_nm - rolling_5_avg) > 15.0
+ORDER BY spike_nm DESC
+LIMIT 10;
